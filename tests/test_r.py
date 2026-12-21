@@ -286,3 +286,76 @@ def test_help_names_r(capsys):
     assert "R (.R .r)" in out
     assert "test-*.R" in out
     assert "renv" in out
+
+
+# Every kind the R grammar can produce, sorted by what the normalizer does with
+# it. A grammar upgrade that adds a kind fails the first test until the new
+# kind is placed here and given a deliberate treatment.
+R_OPERATORS = {
+    "!", "!=", "&", "&&", "*", "**", "+", "-", "->", "->>", "/", ":", ":=", "<",
+    "<-", "<<-", "<=", "=", "==", ">", ">=", "?", "^", "|", "|>", "||", "~",
+}
+R_SPELLED = {"special"}
+R_LITERALS = {"complex", "false", "float", "inf", "integer", "na", "nan", "null", "string", "true"}
+R_NAMES = {"identifier"}
+R_STRUCTURE = {
+    "argument", "arguments", "binary_operator", "braced_expression", "break", "call",
+    "dot_dot_i", "dots", "extract_operator", "for_statement", "function_definition",
+    "if_statement", "namespace_operator", "next", "parameter", "parameters",
+    "parenthesized_expression", "program", "repeat_statement", "subset", "subset2",
+    "unary_operator", "while_statement",
+}
+R_DROPPED = {
+    "comment", "comma", "$", "(", ")", "::", ":::", "@", "[", "[[", "\\", "]", "]]",
+    "else", "for", "function", "if", "in", "repeat", "while", "{", "}",
+}
+R_INSIDE_LITERALS = {
+    "escape_sequence", "string_open", "string_close", "string_content",
+    "L", "i", "NA", "NA_character_", "NA_complex_", "NA_integer_", "NA_real_",
+}
+R_BUCKETS = [R_OPERATORS, R_SPELLED, R_LITERALS, R_NAMES, R_STRUCTURE, R_DROPPED, R_INSIDE_LITERALS]
+
+
+def _r_grammar_kinds() -> set[str]:
+    from tree_sitter_language_pack import get_language
+
+    from dryer.treesitter import parser_for
+
+    parser_for("r")
+    grammar = get_language("r")
+    return {
+        grammar.node_kind_for_id(kind)
+        for kind in range(grammar.node_kind_count)
+        if grammar.node_kind_is_visible(kind)
+    }
+
+
+def test_every_r_grammar_kind_has_a_treatment():
+    placed = set().union(*R_BUCKETS)
+    assert sum(len(bucket) for bucket in R_BUCKETS) == len(placed)
+    assert _r_grammar_kinds() == placed
+
+
+def test_each_r_kind_is_treated_as_its_bucket_says():
+    from dryer import astnorm
+
+    spelled = astnorm._LANGUAGE_OPERATORS["r"]
+    assert all(kind in spelled or kind in astnorm._OPERATORS for kind in R_OPERATORS)
+    assert R_SPELLED <= astnorm._TEXT_SYMBOLS
+    assert R_LITERALS <= astnorm._LITERALS
+    assert R_NAMES <= astnorm._IDENTIFIERS
+    kept = astnorm._OPERATORS | set(spelled) | astnorm._TEXT_SYMBOLS
+    leaves = astnorm._LITERALS | astnorm._IDENTIFIERS | astnorm._SKIP
+    assert not R_STRUCTURE & (kept | leaves)
+    assert not R_DROPPED & (kept | astnorm._LITERALS | astnorm._IDENTIFIERS)
+    assert {"comment", "comma"} <= astnorm._SKIP
+
+
+def test_every_r_operator_reaches_the_fingerprint():
+    for operator in sorted(R_OPERATORS - {"!", "-", "+", "~", "?"}):
+        printed = _printed(f"f <- function(a, b) {{\n  a {operator} b\n}}\n")
+        spelled = {"<-": "=", "**": "^"}.get(operator, operator)
+        assert f'[:symbol "{spelled}"]' in printed, operator
+    for operator in ["!", "-", "+", "~", "?"]:
+        assert f'[:symbol "{operator}"]' in _printed(f"f <- function(a) {{\n  {operator}a\n}}\n"), operator
+    assert '[:symbol "%o%"]' in _printed("f <- function(a, b) a %o% b\n")

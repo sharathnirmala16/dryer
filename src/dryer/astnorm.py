@@ -130,10 +130,19 @@ _OPERATORS = {
     "..<",
 }
 
-# R assigns with `<-` or `=` interchangeably, so both spell `=`. `<<-` assigns
-# in an enclosing scope and `->` reverses the operands; those stay distinct.
+# R assigns with `<-` or `=` interchangeably, so both spell `=`, and `**` is
+# R's other spelling of `^`. `<<-` assigns in an enclosing scope and `->`
+# reverses the operands; those stay distinct.
 _LANGUAGE_OPERATORS = {
-    "r": {"<-": "=", "<<-": "<<-", "->": "->", "->>": "->>", "|>": "|>", ":": ":"},
+    "r": {
+        "<-": "=",
+        "**": "^",
+        "<<-": "<<-",
+        "->": "->",
+        "->>": "->>",
+        "|>": "|>",
+        ":": ":",
+    },
 }
 
 _CALLS = {
