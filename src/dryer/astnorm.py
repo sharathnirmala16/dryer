@@ -5,6 +5,10 @@ type constructed by `new`. Local names, field names, type names in argument
 position, and literals become generic markers. Two functions that call the
 same operations in the same shape therefore share a fingerprint set even when
 their locals differ.
+
+Some tokens mean one thing in R and another elsewhere: `<-` is a Go channel
+operator and `->` a Java lambda arrow. Those are kept only for the language
+that names them, so adding a language never changes another one's score.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ _SKIP = {
     "documentation_comment",
     "doc_comment",
     "multiline_comment",
+    "comma",
 }
 
 _IDENTIFIERS = {
@@ -68,6 +73,10 @@ _LITERALS = {
     "multi_line_string_literal",
     "nil_literal",
     "real_literal",
+    "na",
+    "nan",
+    "inf",
+    "complex",
 }
 
 _OPERATORS = {
@@ -121,6 +130,12 @@ _OPERATORS = {
     "..<",
 }
 
+# R assigns with `<-` or `=` interchangeably, so both spell `=`. `<<-` assigns
+# in an enclosing scope and `->` reverses the operands; those stay distinct.
+_LANGUAGE_OPERATORS = {
+    "r": {"<-": "=", "<<-": "<<-", "->": "->", "->>": "->>", "|>": "|>", ":": ":"},
+}
+
 _CALLS = {
     "call",
     "call_expression",
@@ -136,30 +151,34 @@ _ATTRIBUTES = {
     "field_access",
     "field_expression",
     "navigation_expression",
+    "extract_operator",
 }
 
-# The spelling is the structure: Swift spells >= as custom_operator, and an
-# argument label is part of the call name. A trailing closure's label is an
+# The spelling is the structure: Swift spells >= as custom_operator, R spells
+# %>% and %in% as special, and an argument label is part of the call name. A trailing closure's label is an
 # identifier placed directly on the call_suffix, not a value_argument_label.
-_TEXT_SYMBOLS = {"custom_operator", "value_argument_label"}
+_TEXT_SYMBOLS = {"custom_operator", "value_argument_label", "special"}
 _INTERPOLATED = {"interpolation", "interpolated_expression"}
 
 _SCOPED = {
     "scoped_identifier",
     "scoped_type_identifier",
+    "namespace_operator",
 }
 
 _ARG_LISTS = {"argument_list", "arguments", "call_suffix"}
 _TYPE_ARGS = {"type_arguments", "type_parameters"}
 
 _DATA: bytes = b""
+_SPELLING: dict[str, str] = {}
 
 
-def normalize(node, data: bytes):
+def normalize(node, data: bytes, language: str | None = None):
     """Normalized tree for `node`, or None when the node is only punctuation."""
 
-    global _DATA
+    global _DATA, _SPELLING
     _DATA = data
+    _SPELLING = _LANGUAGE_OPERATORS.get(language, {})
     return _normalize(node)
 
 
@@ -221,6 +240,8 @@ def _try_leaf(node, mode: str, head: bool):
         return _PENDING
     if node.type in _SKIP:
         return None
+    if node.type in _SPELLING:
+        return [K("symbol"), _SPELLING[node.type]]
     if node.type in _OPERATORS:
         return [K("symbol"), node.type]
     if node.type in _TEXT_SYMBOLS or _trailing_label(node):
