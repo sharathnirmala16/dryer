@@ -126,6 +126,20 @@ Clojure reader conditionals keep the `:clj` branch, as dry4clj does. Syntax-quot
 
 A missing or unreadable Clojure form is reported on stderr. Forms read before it are still compared. The run exits `0` after a report, `1` on a usage error, and `2` on an unknown `--format`.
 
+## Checking R support against R
+
+With R installed, R's own parser is the oracle for the R grammar dryer reads:
+
+```bash
+.venv/bin/python tools/r_parity.py path/to/r/code ...
+```
+
+Each R file is parsed by R (`parse()` and `getParseData()`; nothing is evaluated) and by tree-sitter-r. For every file the two must agree on whether it parses, on the token sequence, and on which tokens each operator and keyword groups, which is precedence and associativity. Every R token type must get its deliberate treatment in dryer: a constant becomes a literal, a name a symbol, an operator keeps its spelling, punctuation drops out. `...` and `..1` stay as structure, since no rename reaches them. The functions dryer compares must be the ones R's tree says are not inside another function, with the same line spans. The report ends with the R token types the files never used.
+
+One difference is reported apart rather than as a failure. tree-sitter-r reads two expressions written on one line with nothing between them, `f <- (x) g(x)`, where R stops with "unexpected symbol". Such a file is not valid R; dryer compares what it can read of it, as it does in any language. The check only accepts this explanation when R's error is on a line where tree-sitter found two such expressions.
+
+`tests/fixtures/r/syntax.R` uses every token type R's grammar produces for a file it accepts, except the experimental `=>` pipe bind. `tests/test_r_parity.py` runs the check on it, and breaks dryer on purpose to show each check fails when it should. Those tests skip when R is not installed. Set `RSCRIPT` to choose an R installation.
+
 ## Development
 
 ```bash
