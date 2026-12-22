@@ -1,11 +1,12 @@
-"""Check dryer's R support on five popular CRAN libraries.
+"""Check dryer's R support on ten popular CRAN libraries.
 
     python tools/r_libraries.py [DOWNLOAD-DIR]
 
-Fetches ggplot2, dplyr, data.table, shiny, and rlang at the versions pinned
-below, checks each archive's SHA-256, takes only the R files out of it, and runs
-tools/r_parity.py on them. No package code is run. The exit status is 0 when
-the only disagreements are the ones listed in NOT_R.
+Fetches ten libraries at the versions pinned below. R support was fixed against
+the first five; the last five agreed the first time they were run. Each archive
+is checked against its SHA-256, only its R files are unpacked, and
+tools/r_parity.py runs on them. No package code is run. The exit status is 0
+when every file agrees and the files R rejects are the ones listed in NOT_R.
 """
 
 from __future__ import annotations
@@ -28,6 +29,11 @@ LIBRARIES = [
     ("data.table", "1.18.6.1", "f2846f45fbbdfe886f05fa7489314a56ae0f3352ae5bc1070b0cdd4f44ffa1f5"),
     ("shiny", "1.16.1", "97583e91777f695c5db010cece9394613c47ad97962c1f38ba50237bfc569dd2"),
     ("rlang", "1.3.0", "80aa537d49e72265f443a15e8936128af583caa5e572086518b503cbf064279c"),
+    ("caret", "7.1-0", "70ffdeb07989ea634d9b93293b6f46062a7daea4e614c47aa4170e76aa2b74a6"),
+    ("Seurat", "6.0.1", "f6b6d1256310bab2fbaae08284b6dac40caf89d237f7ddce22e99be3ae50d8fd"),
+    ("plotly", "4.12.1", "16c7d796ec788d5755b6e2ac601f504dc085a8e46689dbb0c153c2b3e4ac99f4"),
+    ("igraph", "2.3.4", "38b114f4ebc9b61af6c29a56d72a2329cd08191e4b3612df4f184c519ee60740"),
+    ("forecast", "9.1.0", "9b85a848485222a67d36dc0037d8e77c27dee5b07f25e85469f4172e3670856a"),
 ]
 CRAN = "https://cloud.r-project.org/src/contrib"
 
