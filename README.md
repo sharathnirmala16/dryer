@@ -2,7 +2,7 @@
 
 dryer finds candidate duplicate code in Clojure, Java, Go, TypeScript, Rust, Python, Swift, and R. One run detects the language of each source file, normalizes that language's forms, and reports pairs whose structure is close enough to review.
 
-Clojure follows [dry4clj](https://github.com/unclebob/dry4clj). Java, Go, TypeScript, Rust, and Python use the same idea on the functions and methods [crapper](https://github.com/unclebob/crapper) and [mutator](https://github.com/unclebob/mutator) already treat as one unit. Swift and R use that same unit. A form is only compared with forms written in the same language.
+Clojure follows [dry4clj](https://github.com/unclebob/dry4clj). Java, Go, TypeScript, Rust, and Python use the same idea on the functions and methods [crapper](https://github.com/unclebob/crapper) and [mutator](https://github.com/unclebob/mutator) already treat as one unit. Swift uses that same unit, and so does R. A form is only compared with forms written in the same language.
 
 The score is Jaccard similarity of structural fingerprints:
 
@@ -120,7 +120,11 @@ DUPLICATE score=0.89
 
 A Swift computed property includes a SwiftUI `body`. A method on a struct, class, actor, enum, or extension is a candidate, and so is a deinit and a protocol method that has a default body. A protocol requirement does not. A closure written inside a function stays in that function. A closure bound with `let` or `var` at file scope is its own candidate, as a top-level arrow function is in TypeScript. Argument labels stay, including the label of a trailing closure, because in Swift they are part of the call. `>=`, `!=`, `...`, and `..<` stay. Locals, field names, and literals, including `nil`, do not. An interpolated string keeps the interpolation.
 
-An R function bound with `<-` and the same function bound with `=` score `1.0`: both spell assignment. `<<-` and `->` stay distinct. A method called through `$` or `@` keeps its name, as `self$store$get(x)` does, and a field read through them does not. A namespaced call keeps the package and the function, so `stats::median` and `robust::median` differ. `%in%`, `%>%`, `|>`, `~`, and `:` stay, and `**` is the same as `^`. `NA`, `NULL`, `Inf`, `NaN`, `TRUE`, and numbers are literals. Argument names drop out, as Python keyword names do. A function an R6 class or a list returns from inside another function stays in that function, so a function that builds methods is one form. `\(x)` is the same as `function(x)`. `<-`, `->`, and `:` mean something else in Go, Java, and Rust, so they are kept for R only.
+For R, the rule is R's own syntax tree. What R's parser reads as the same code scores the same: `x <- 1`, `x = 1`, and `1 -> x`; `**` and `^`; `\(x)` and `function(x)`; `foo(x)`, `` `foo`(x) ``, and `"foo"(x)`; `list(a = 1)` and `list("a" = 1)`. A comment or an extra pair of parentheses changes nothing. What R keeps apart stays apart: `x[i, ]`, `x[, i]`, and `x[i]`; `x$a` and `x@a`; `a::b` and `a:::b`; `<-` and `<<-`. A pipe stays a pipe, although R rewrites `x |> f()` to `f(x)`.
+
+A method called through `$` or `@` keeps its name, as `self$store$get(x)` does, and a field read through them does not. A namespaced call keeps the package and the function. `%in%`, `%>%`, `|>`, `~`, and `:` stay. `NA`, `NULL`, `Inf`, `NaN`, `TRUE`, and numbers are literals. Argument names drop out, as Python keyword names do, and `...` stays. A method written inside another function stays in that function, so a function that builds methods is one form.
+
+A line R cannot read is reported on stderr, and the forms around it are still compared. dryer does not validate R: the grammar lets through some code R refuses, such as `a < b < c`.
 
 Clojure reader conditionals keep the `:clj` branch, as dry4clj does. Syntax-quote is kept as a `syntax-quote` form rather than expanded.
 
@@ -128,17 +132,26 @@ A missing or unreadable Clojure form is reported on stderr. Forms read before it
 
 ## Checking R support against R
 
-With R installed, R's own parser is the oracle for the R grammar dryer reads:
+With R installed, R's own parser is the oracle. Nothing is evaluated.
 
 ```bash
-.venv/bin/python tools/r_parity.py path/to/r/code ...
+.venv/bin/python tools/r_libraries.py            # five CRAN libraries, pinned
+.venv/bin/python tools/r_parity.py path/to/r ... # any R code
 ```
 
-Each R file is parsed by R (`parse()` and `getParseData()`; nothing is evaluated) and by tree-sitter-r. For every file the two must agree on whether it parses, on the token sequence, and on which tokens each operator and keyword groups, which is precedence and associativity. Every R token type must get its deliberate treatment in dryer: a constant becomes a literal, a name a symbol, an operator keeps its spelling, punctuation drops out. `...` and `..1` stay as structure, since no rename reaches them. The functions dryer compares must be the ones R's tree says are not inside another function, with the same line spans. The report ends with the R token types the files never used.
+For every file, R and dryer must agree on whether it parses, on every token, on what each operator and keyword groups, on what kind of thing each token is, and on which functions are forms. Last, `tools/r_expected_trees.R` builds the normalized tree of each function a second time, in R, from R's syntax tree. The tree dryer scores must match it character for character.
 
-One difference is reported apart rather than as a failure. tree-sitter-r reads two expressions written on one line with nothing between them, `f <- (x) g(x)`, where R stops with "unexpected symbol". Such a file is not valid R; dryer compares what it can read of it, as it does in any language. The check only accepts this explanation when R's error is on a line where tree-sitter found two such expressions.
+| Library | Files | Lines | Functions | Disagree |
+| --- | --- | --- | --- | --- |
+| ggplot2 4.0.5 | 339 | 64,903 | 1,783 | 0 |
+| dplyr 1.2.1 | 202 | 40,738 | 1,032 | 0 |
+| data.table 1.18.6.1 | 67 | 12,527 | 447 | 0 |
+| shiny 1.16.1 | 258 | 51,895 | 1,666 | 0 |
+| rlang 1.3.0 | 163 | 44,735 | 2,244 | 0 |
 
-`tests/fixtures/r/syntax.R` uses every token type R's grammar produces for a file it accepts, except the experimental `=>` pipe bind. `tests/test_r_parity.py` runs the check on it, and breaks dryer on purpose to show each check fails when it should. Those tests skip when R is not installed. Set `RSCRIPT` to choose an R installation.
+Two shiny template files are not valid R. R refuses them and dryer reports them.
+
+`tests/fixtures/r/syntax.R` uses every token type R produces for a file it accepts, except the experimental `=>`. `tests/test_r_parity.py` checks it, and breaks dryer on purpose to show each check fails when it should. Those tests skip when R is not installed. Set `RSCRIPT` to choose an R installation.
 
 ## Development
 

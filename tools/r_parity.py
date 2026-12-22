@@ -4,9 +4,9 @@
 
 Each R file under PATH is parsed twice: by R itself (parse() and
 getParseData(), through tools/r_parse_data.R) and by the tree-sitter-r grammar
-dryer reads. Five things must agree for every file:
+dryer reads. Six things must agree for every file:
 
-  parse      R accepts the file exactly when tree-sitter parses it cleanly.
+  parse      R accepts the file exactly when dryer reads it without a warning.
   tokens     Both produce the same token sequence.
   grouping   Every operator and keyword sits in an expression that covers the
              same tokens in both trees, so precedence and associativity agree.
@@ -15,13 +15,12 @@ dryer reads. Five things must agree for every file:
              spelling, punctuation drops out.
   forms      The functions dryer compares are the ones R's tree says are not
              written inside another function, with the same line spans.
+  tree       The normalized tree dryer scores is, character for character, the
+             one tools/r_expected_trees.R builds from R's own syntax tree.
 
-One difference is known and reported apart, not as a failure: tree-sitter-r
-reads two expressions on one line with nothing between them, `f <- (x) g(x)`,
-where R stops with "unexpected symbol". Such a file is not R, and dryer still
-compares what it can read of it, as it does for any language. It is counted
-as lenient only when R's error is on a line where tree-sitter found two such
-expressions.
+dryer reads R, it does not validate it. The grammar lets some invalid R through,
+such as `a < b < c`, so a file R rejects and dryer reads without a warning is a
+parse failure here even though no valid code is affected.
 
 R evaluates nothing here: parse() only reads. The exit status is 0 when every
 file agrees, 1 when any check fails, and 2 when Rscript cannot be found.
@@ -54,6 +53,7 @@ from dryer.shape import pr  # noqa: E402
 from dryer.treesitter import parse  # noqa: E402
 
 EXPORTER = Path(__file__).resolve().parent / "r_parse_data.R"
+TREES = Path(__file__).resolve().parent / "r_expected_trees.R"
 
 # Every terminal token R's grammar (src/main/gram.y) can put in parse data,
 # sorted by what dryer must do with it.
@@ -182,9 +182,10 @@ class Row:
 class FileResult:
     path: str
     failures: list[str] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
     tokens: Counter = field(default_factory=Counter)
     forms: int = 0
+    trees: int = 0
+    rejected: bool = False
     lines: int = 0
 
 
@@ -199,16 +200,17 @@ def find_rscript() -> str | None:
     return installed[-1] if installed else None
 
 
-def r_parse_all(rscript: str, paths: list[Path]) -> list[tuple[bool, str, list[Row]]]:
+def r_parse_all(rscript: str, paths: list[Path]) -> list[tuple[bool, str, list[Row], list[str]]]:
     csv.field_size_limit(2**31 - 1)
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp) / "files.txt"
         listing.write_text("\n".join(path.as_posix() for path in paths) + "\n", encoding="utf-8")
-        subprocess.run(
-            [rscript, "--vanilla", str(EXPORTER), str(listing), tmp],
-            check=True,
-            capture_output=True,
-        )
+        for script in (EXPORTER, TREES):
+            subprocess.run(
+                [rscript, "--vanilla", str(script), str(listing), tmp],
+                check=True,
+                capture_output=True,
+            )
         with open(Path(tmp) / "status.csv", encoding="utf-8", newline="") as handle:
             status = list(csv.DictReader(handle))
         results = []
@@ -231,7 +233,8 @@ def r_parse_all(rscript: str, paths: list[Path]) -> list[tuple[bool, str, list[R
                                 raw["text"],
                             )
                         )
-            results.append((ok, entry["message"], rows))
+            trees = (Path(tmp) / f"{index}.trees").read_text(encoding="utf-8").split("\n")[:-1]
+            results.append((ok, entry["message"], rows, trees))
         return results
 
 
@@ -265,37 +268,6 @@ def _ts_tokens(leaves, data: bytes):
         else:
             tokens.append((text, leaf))
     return tokens
-
-
-def _ts_has_error(root) -> bool:
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "ERROR" or node.is_missing:
-            return True
-        stack.extend(node.children)
-    return False
-
-
-_R_ERROR_AT = re.compile(r":(\d+):(\d+): ")
-
-
-def _run_on_lines(root, data: bytes) -> set[int]:
-    """Lines where one expression follows another with no newline or `;`."""
-
-    lines = set()
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        stack.extend(node.children)
-        if node.type not in {"program", "braced_expression"}:
-            continue
-        exprs = [child for child in node.named_children if child.type != "comment"]
-        for before, after in zip(exprs, exprs[1:]):
-            between = data[before.end_byte : after.start_byte]
-            if b";" not in between and b"\n" not in between:
-                lines.add(after.start_point[0] + 1)
-    return lines
 
 
 def _ts_group(leaf):
@@ -439,17 +411,15 @@ def _normalized_kind(leaf, data: bytes) -> str:
     return "structure"
 
 
-def check_file(path: Path, source: str, r_ok: bool, r_message: str, rows: list[Row]) -> FileResult:
-    result = FileResult(path.as_posix(), lines=source.count("\n") + 1)
+def check_file(
+    path: Path, source: str, r_ok: bool, r_message: str, rows: list[Row], trees: list[str]
+) -> FileResult:
+    result = FileResult(path.as_posix(), lines=source.count("\n") + 1, rejected=not r_ok)
     data, tree = parse(source, "r")
-    ts_ok = not _ts_has_error(tree.root_node)
-    if not r_ok and ts_ok:
-        error_at = _R_ERROR_AT.search(r_message)
-        if error_at and int(error_at.group(1)) in _run_on_lines(tree.root_node, data):
-            result.notes.append(f"lenient: tree-sitter reads past R's {r_message}")
-            return result
+    entries, warning = entries_in_source("r", source, path.as_posix(), path.as_posix())
+    ts_ok = warning is None
     if r_ok != ts_ok:
-        detail = r_message if not r_ok else "tree-sitter reports a syntax error"
+        detail = r_message if not r_ok else f"dryer warns {warning}"
         result.failures.append(f"parse: R {'accepts' if r_ok else 'rejects'} the file, {detail}")
         return result
     if not r_ok:
@@ -508,14 +478,42 @@ def check_file(path: Path, source: str, r_ok: bool, r_message: str, rows: list[R
             )
 
     r_forms = _r_forms(rows)
-    entries = entries_in_source("r", source, path.as_posix(), path.as_posix())[0]
     dryer_forms = sorted((entry.start_line, entry.end_line) for entry in entries)
     result.forms = len(r_forms)
     if r_forms != dryer_forms:
         missing = sorted(set(r_forms) - set(dryer_forms))
         extra = sorted(set(dryer_forms) - set(r_forms))
         result.failures.append(f"forms: dryer misses {missing}, adds {extra}")
+    _check_trees(result, data, tree.root_node, trees)
     return result
+
+
+def _outer_functions(root) -> list:
+    found = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "function_definition":
+            found.append(node)
+        else:
+            stack.extend(reversed(node.children))
+    return found
+
+
+def _check_trees(result: FileResult, data: bytes, root, expected: list[str]) -> None:
+    functions = _outer_functions(root)
+    if len(functions) != len(expected):
+        result.failures.append(f"tree: R has {len(expected)} functions, dryer {len(functions)}: {expected[:1]}")
+        return
+    for function, want in zip(functions, expected):
+        got = pr(normalize(function, data, "r"))
+        result.trees += 1
+        if got != want:
+            at = len(os.path.commonprefix([got, want]))
+            result.failures.append(
+                f"tree: function at line {function.start_point[0] + 1}: "
+                f"dryer ...{got[max(0, at - 40) : at + 50]!r}, R ...{want[max(0, at - 40) : at + 50]!r}"
+            )
 
 
 def r_files(paths: list[str]) -> list[Path]:
@@ -534,9 +532,9 @@ def r_files(paths: list[str]) -> list[Path]:
 
 def _check_batch(rscript: str, files: list[Path]) -> list[tuple[FileResult, bool]]:
     results = []
-    for path, (ok, message, rows) in zip(files, r_parse_all(rscript, files)):
+    for path, (ok, message, rows, trees) in zip(files, r_parse_all(rscript, files)):
         source = path.read_text(encoding="utf-8", errors="replace")
-        results.append((check_file(path, source, ok, message, rows), ok))
+        results.append((check_file(path, source, ok, message, rows, trees), ok))
     return results
 
 
@@ -562,12 +560,8 @@ def run(paths: list[str], quiet: bool = False, jobs: int | None = None) -> tuple
     for result in results:
         seen.update(result.tokens)
     if not quiet:
-        for result in results:
-            if not result.failures and not result.notes:
-                continue
+        for result in failed:
             print(result.path)
-            for note in result.notes:
-                print("  " + note)
             for failure in result.failures[:10]:
                 print("  " + failure)
             if len(result.failures) > 10:
@@ -575,8 +569,9 @@ def run(paths: list[str], quiet: bool = False, jobs: int | None = None) -> tuple
         rejected = sum(1 for _, ok in checked if not ok)
         print(
             f"{len(results)} files, {sum(r.lines for r in results)} lines, "
-            f"{sum(r.forms for r in results)} forms, {sum(seen.values())} tokens; "
-            f"{rejected} rejected by R, {sum(len(r.notes) for r in results)} of them read leniently; "
+            f"{sum(r.forms for r in results)} forms, {sum(r.trees for r in results)} trees, "
+            f"{sum(seen.values())} tokens; "
+            f"{rejected} rejected by R; "
             f"{len(failed)} files disagree"
         )
         unseen = sorted(R_TOKENS - R_NEVER - R_OUTSIDE - set(seen))

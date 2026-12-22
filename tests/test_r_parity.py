@@ -39,15 +39,15 @@ def r_parse():
 
 def _check(r_parse, path: Path, source: str | None = None):
     parity._KIND_CACHE.clear()
-    ok, message, rows = r_parse(path)
+    ok, message, rows, trees = r_parse(path)
     text = source if source is not None else path.read_text(encoding="utf-8")
-    return parity.check_file(path, text, ok, message, rows)
+    return parity.check_file(path, text, ok, message, rows, trees)
 
 
 def test_the_fixture_agrees_with_r(r_parse):
     result = _check(r_parse, FIXTURE)
     assert result.failures == []
-    assert result.forms == 9
+    assert result.forms == 10
 
 
 def test_the_fixture_uses_every_r_token_type(r_parse):
@@ -63,21 +63,25 @@ def test_r_rejects_what_tree_sitter_rejects(r_parse, tmp_path):
     assert result.failures == []
 
 
-def test_two_expressions_on_one_line_are_lenient_not_a_failure(r_parse, tmp_path):
+def test_two_expressions_on_one_line_are_rejected_by_both(r_parse, tmp_path):
     run_on = tmp_path / "run_on.R"
     run_on.write_text("f <- function(x) x\ng <- (x) log1p(x)\n", encoding="utf-8")
-    result = _check(r_parse, run_on)
-    assert result.failures == []
-    assert len(result.notes) == 1 and result.notes[0].startswith("lenient:")
+    assert _check(r_parse, run_on).failures == []
 
 
-def test_any_other_rejection_tree_sitter_misses_is_a_failure(r_parse, tmp_path, monkeypatch):
-    run_on = tmp_path / "run_on.R"
-    run_on.write_text("f <- function(x) x\ng <- (x) log1p(x)\n", encoding="utf-8")
-    monkeypatch.setattr(parity, "_run_on_lines", lambda root, data: set())
-    result = _check(r_parse, run_on)
-    assert result.notes == []
-    assert result.failures and result.failures[0].startswith("parse:")
+def test_a_rejection_dryer_misses_is_a_failure(r_parse, tmp_path):
+    chained = tmp_path / "chained.R"
+    chained.write_text("f <- function(x) 1 < x < 3\n", encoding="utf-8")
+    failures = _check(r_parse, chained).failures
+    assert failures and failures[0].startswith("parse: R rejects")
+
+
+def test_an_empty_slot_that_is_lost_is_caught(r_parse, monkeypatch):
+    from dryer import rnorm
+
+    monkeypatch.setattr(rnorm, "_fill_empty_slots", lambda pairs: [norm for _, norm in pairs if norm is not None])
+    failures = _check(r_parse, FIXTURE).failures
+    assert any(failure.startswith("tree:") for failure in failures)
 
 
 def test_a_lost_operator_spelling_is_caught(r_parse, monkeypatch):
@@ -128,11 +132,11 @@ def test_a_grouping_difference_is_caught(r_parse):
     # between their expressions, as if precedence disagreed.
     import dataclasses
 
-    ok, message, rows = r_parse(FIXTURE)
+    ok, message, rows, trees = r_parse(FIXTURE)
     rows = [dataclasses.replace(row) for row in rows]
     either = next(row for row in rows if row.token == "OR")
     greater = next(row for row in rows if row.token == "GT")
     either.parent, greater.parent = greater.parent, either.parent
     parity._KIND_CACHE.clear()
-    failures = parity.check_file(FIXTURE, FIXTURE.read_text(encoding="utf-8"), ok, message, rows).failures
+    failures = parity.check_file(FIXTURE, FIXTURE.read_text(encoding="utf-8"), ok, message, rows, trees).failures
     assert any(failure.startswith("grouping:") for failure in failures)

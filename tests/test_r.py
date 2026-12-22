@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from dryer.astnorm import normalize
 from dryer.cli import run
 from dryer.discover import is_test_file, iter_source_files, language_of
@@ -164,6 +166,70 @@ def test_r_literals_and_formulas_normalize(tmp_path):
     ) == 1.0
 
 
+def _shape(source: str) -> str:
+    return _printed(source + "\n")
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("`foo`(x)", "foo(x)"),
+        ('"foo"(x)', "foo(x)"),
+        ("x$`f`(1)", "x$f(1)"),
+        ('a::"b"(x)', "a::b(x)"),
+        ("1 -> x", "x <- 1"),
+        ("1 ->> x", "x <<- 1"),
+        ("( # why\n  x)", "(x)"),
+        ('list("a" = 1)', "list(a = 1)"),
+        ("`...`", "..."),
+        ("x$`...`", "x$..."),
+        ("x$`...`(1)", "x$...(1)"),
+        ("x[]", "x[ ]"),
+    ],
+)
+def test_two_spellings_r_reads_as_one_are_one_shape(left, right):
+    assert _shape(left) == _shape(right)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("x[i, ]", "x[, i]"),
+        ("x[i, ]", "x[i]"),
+        ("x[1, , ]", "x[1, ]"),
+        ("f(, )", "f()"),
+        ("x$a", "x@a"),
+        ("a::b(x)", "a:::b(x)"),
+        ("f(a = 1)", "f(1)"),
+        ("x <<- 1", "x <- 1"),
+    ],
+)
+def test_two_calls_r_keeps_apart_are_two_shapes(left, right):
+    assert _shape(left) != _shape(right)
+
+
+@pytest.mark.parametrize(
+    ("source", "warning"),
+    [
+        ("f <- function(x) x\n", None),
+        ("f <- function(x) x; g <- 1\n", None),
+        ("a # one\nb\n", None),
+        ("f <- 1\ng <- (x) log1p(x)\n", "2: R cannot read this line"),
+        ("f <- function(x) {\n  a b\n}\n", "2: R cannot read this line"),
+        ("x <- 1\nf <- function(x {\n  x\n}\n", "2: R cannot read this line"),
+        ("f <- function(x) {\n  x\n", "3: R cannot read this line"),
+    ],
+)
+def test_broken_r_is_reported_with_its_line(source, warning):
+    assert entries_in_source("r", source, "demo.R", "demo.R")[1] == warning
+
+
+def test_forms_in_a_broken_r_file_are_still_compared():
+    entries, warning = entries_in_source("r", R_LEFT + "a b\n", "demo.R", "demo.R")
+    assert [(entry.start_line, entry.end_line) for entry in entries] == [(1, 4)]
+    assert warning == "5: R cannot read this line"
+
+
 def test_commas_are_not_nodes():
     assert "comma" not in _printed("f <- function(a, b) g(a, b, c)\n")
 
@@ -174,6 +240,29 @@ def test_r_only_operators_leave_other_languages_alone():
     rust = _printed("fn alpha() -> i32 {\n    1\n}\n", "rust")
     assert '"->"' not in rust
     assert '"="' in _printed("x <- 1\n")
+
+
+def test_the_normalized_tree_of_a_small_r_function():
+    assert _shape("f <- function(x, n = 2, ...) x$a[n, ]") == (
+        "[:program [:binary_operator :symbol [:symbol \"=\"] [:function_definition "
+        "[:parameters [:parameter :symbol] [:parameter :symbol [:symbol \"=\"] :literal] [:parameter [:dots]]] "
+        "[:subset [:extract_operator :symbol :symbol] [:arguments [:argument :symbol] :empty]]]]]"
+    )
+
+
+def test_a_string_of_dots_is_a_literal():
+    assert _shape('f("...")') == '[:program [:call [:symbol "f"] [:arguments [:argument :literal]]]]'
+
+
+def test_a_name_in_parentheses_stays_only_when_it_is_called():
+    assert _shape("1 + (x)") == _shape("1 + (y)")
+    assert _shape("(f)(x)") == _shape("f(x)")
+    assert _shape("(a::b)(x)") == _shape("a::b(x)")
+
+
+def test_a_name_on_its_own_is_not_kept():
+    data, tree = parse("x\n", "r")
+    assert pr(normalize(tree.root_node.named_children[0], data, "r")) == ":symbol"
 
 
 def test_each_top_level_r_function_is_one_form():
@@ -201,6 +290,20 @@ Store <- R6::R6Class("Store",
 )
 """
     assert _spans(source) == [(4, 6), (7, 7)]
+
+
+def test_a_form_starts_at_its_name_when_the_function_is_on_a_later_line():
+    assert _spans("alpha <-\n  function(x) {\n    x\n  }\n") == [(1, 4)]
+    assert _spans('R6Class("A", list(\n  get =\n    function(key) key\n))\n') == [(2, 3)]
+
+
+def test_an_operator_that_does_not_assign_is_not_a_binding():
+    assert _spans("1 +\n  function(x) {\n    x\n  }\n") == [(2, 4)]
+
+
+def test_an_unnamed_function_is_its_own_form():
+    assert _spans("(\n  function(x) x\n)(1)\n") == [(2, 2)]
+    assert _spans("function(x) x\n") == [(1, 1)]
 
 
 def test_methods_built_inside_a_function_stay_in_that_function():
@@ -354,7 +457,7 @@ def test_each_r_kind_is_treated_as_its_bucket_says():
 def test_every_r_operator_reaches_the_fingerprint():
     for operator in sorted(R_OPERATORS - {"!", "-", "+", "~", "?"}):
         printed = _printed(f"f <- function(a, b) {{\n  a {operator} b\n}}\n")
-        spelled = {"<-": "=", "**": "^"}.get(operator, operator)
+        spelled = {"<-": "=", "->": "=", "->>": "<<-", "**": "^"}.get(operator, operator)
         assert f'[:symbol "{spelled}"]' in printed, operator
     for operator in ["!", "-", "+", "~", "?"]:
         assert f'[:symbol "{operator}"]' in _printed(f"f <- function(a) {{\n  {operator}a\n}}\n"), operator

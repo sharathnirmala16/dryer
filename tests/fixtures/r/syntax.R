@@ -59,3 +59,18 @@ Store <- R6::R6Class("Store", public = list(
       private$items[[key]]
     }
 ))
+
+# Spellings R's parser reads as the same code, and near misses it does not.
+spellings <- function(m, i, ...) {
+  c(m[i, ], m[, i], m[i], m[], m[1, , 2], m[["a", exact = FALSE]], quote(expr = ))
+  `sum`(1); "sum"(1); m$`f`(1); base::`sum`(1); base::"sum"(1); (sum)(1); (base::sum)(1)
+  `+`(1, 2); `[`(m, 1); "if"(TRUE, 1)
+  list("a" = 1, `b c` = 2, NULL = 3)
+  1 -> x
+  ( # a comment is not an operand
+    x
+  )
+  m$a + m@a + m$"a"
+  `...`; ...length(); base:::sum; m$...; m$`...`; m$...(1); m$`...`(1)
+  switch(i, a = , b = 1, 2)
+}
