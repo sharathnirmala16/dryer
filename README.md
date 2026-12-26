@@ -130,6 +130,34 @@ Clojure reader conditionals keep the `:clj` branch, as dry4clj does. Syntax-quot
 
 A missing or unreadable Clojure form is reported on stderr. Forms read before it are still compared. The run exits `0` after a report, `1` on a usage error, and `2` on an unknown `--format`.
 
+## Checking R support against R
+
+With R installed, R's own parser is the oracle. Nothing is evaluated.
+
+```bash
+.venv/bin/python tools/r_libraries.py            # ten CRAN libraries, pinned
+.venv/bin/python tools/r_parity.py path/to/r ... # any R code
+```
+
+For every file, R and dryer must agree on whether it parses, on every token, on what each operator and keyword groups, on what kind of thing each token is, and on which functions are forms. Last, `tools/r_expected_trees.R` builds the normalized tree of each function a second time, in R, from R's syntax tree. The tree dryer scores must match it character for character.
+
+| Library | Files | Lines | Functions | Disagree |
+| --- | --- | --- | --- | --- |
+| ggplot2 4.0.5 | 339 | 64,903 | 1,783 | 0 |
+| dplyr 1.2.1 | 202 | 40,738 | 1,032 | 0 |
+| data.table 1.18.6.1 | 67 | 12,527 | 447 | 0 |
+| shiny 1.16.1 | 258 | 51,895 | 1,666 | 0 |
+| rlang 1.3.0 | 163 | 44,735 | 2,244 | 0 |
+| caret 7.1-0 | 204 | 56,820 | 807 | 0 |
+| Seurat 6.0.1 | 51 | 61,114 | 882 | 0 |
+| plotly 4.12.1 | 210 | 24,427 | 616 | 0 |
+| igraph 2.3.4 | 162 | 100,289 | 1,882 | 0 |
+| forecast 9.1.0 | 113 | 28,641 | 408 | 0 |
+
+R support was fixed against the first five. The last five agreed the first time they were run. Two shiny template files are not valid R. R refuses them and dryer reports them.
+
+`tests/fixtures/r/syntax.R` uses every token type R produces for a file it accepts, except the experimental `=>`. `tests/test_r_parity.py` checks it, and breaks dryer on purpose to show each check fails when it should. Those tests skip when R is not installed. Set `RSCRIPT` to choose an R installation.
+
 ## Development
 
 ```bash
